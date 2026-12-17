@@ -1,0 +1,30 @@
+# Copy this file to .github/workflows/check.yml in any repo to run the
+# shared check on every pull request and every push to main.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older run.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    uses: JadedLegend/Runners/.github/workflows/check.yml@main
+    # Only needed when the defaults don't fit. Remove the "#" to use one.
+    # with:
+    #   node-dir: frontend          # folder with package.json (default: repo root)
+    #   python-dir: backend         # folder with requirements.txt or pyproject.toml
+    #   node-version: "22"
+    #   python-version: "3.12"
+    #   apt-packages: poppler-utils # Ubuntu packages the tests need
+    #   pip-extra: httpx            # extra pip packages the tests need
+    #   pytest-args: tests          # only run the tests in this folder

@@ -1,0 +1,340 @@
+# Shared check for every repo. Repos call it from a small file
+# (see templates/check.yml). It only runs what a repo already defines:
+# a missing script, test folder or linter config is skipped, not failed.
+name: Shared check
+
+on:
+  workflow_call:
+    inputs:
+      node-dir:
+        description: Folder holding package.json, relative to the repo root.
+        type: string
+        default: "."
+      python-dir:
+        description: Folder holding requirements.txt or pyproject.toml, relative to the repo root.
+        type: string
+        default: "."
+      node-version:
+        type: string
+        default: "22"
+      python-version:
+        type: string
+        default: "3.12"
+      apt-packages:
+        description: Extra Ubuntu packages the Python tests need, space separated.
+        type: string
+        default: ""
+      pip-extra:
+        description: Extra pip packages the Python tests need, space separated.
+        type: string
+        default: ""
+      pytest-args:
+        description: Arguments for pytest, e.g. a folder to limit which tests run.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  node:
+    name: Node (install, typecheck, lint, test, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.node-dir }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Detect Node project
+        id: detect
+        run: |
+          if [ ! -f package.json ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Node skipped::No package.json in '${{ inputs.node-dir }}'."
+            exit 0
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
+
+          declared=$(node -p "(require('./package.json').packageManager || '').split('@')[0]")
+          if   [ -f pnpm-lock.yaml ];    then pm=pnpm; lock=pnpm-lock.yaml
+          elif [ -f yarn.lock ];         then pm=yarn; lock=yarn.lock
+          elif [ -f package-lock.json ]; then pm=npm;  lock=package-lock.json
+          elif [ "$declared" = pnpm ] || [ "$declared" = yarn ]; then pm=$declared; lock=""
+          else pm=npm; lock=""
+          fi
+          echo "pm=$pm" >> "$GITHUB_OUTPUT"
+          echo "lock=$lock" >> "$GITHUB_OUTPUT"
+          [ "$declared" = "pnpm" ] && echo "pnpm_pinned=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$lock" ]; then
+            echo "lockpath=${{ inputs.node-dir }}/$lock" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Which scripts exist. npm's placeholder test script counts as none.
+          node -e '
+            const s = require("./package.json").scripts || {};
+            const has = (n) => typeof s[n] === "string" && s[n].trim() !== "";
+            const out = [];
+            out.push("typecheck=" + (has("typecheck") ? "typecheck" : has("check") ? "check" : ""));
+            out.push("lint=" + has("lint"));
+            out.push("test=" + (has("test") && !/no test specified/.test(s.test)));
+            out.push("build=" + has("build"));
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, out.join("\n") + "\n");
+          '
+          echo "Package manager: $pm (lockfile: ${lock:-none})"
+
+      - name: Set up pnpm (version from packageManager)
+        if: steps.detect.outputs.pm == 'pnpm' && steps.detect.outputs.pnpm_pinned == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: ${{ inputs.node-dir }}/package.json
+
+      - name: Set up pnpm (version 10)
+        if: steps.detect.outputs.pm == 'pnpm' && steps.detect.outputs.pnpm_pinned != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - name: Set up Node
+        if: steps.detect.outputs.present == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          # No cache for yarn: setup-node would call the runner's Yarn 1, which
+          # refuses to run in a Yarn 4 project.
+          cache: ${{ steps.detect.outputs.lock != '' && steps.detect.outputs.pm != 'yarn' && steps.detect.outputs.pm || '' }}
+          cache-dependency-path: ${{ steps.detect.outputs.lockpath }}
+
+      - name: Install dependencies
+        id: install
+        if: steps.detect.outputs.present == 'true'
+        env:
+          PM: ${{ steps.detect.outputs.pm }}
+          LOCK: ${{ steps.detect.outputs.lock }}
+        run: |
+          case "$PM" in
+            pnpm)
+              if [ -n "$LOCK" ]; then pnpm install --frozen-lockfile; else pnpm install; fi ;;
+            yarn)
+              corepack enable
+              if yarn --version | grep -q '^1\.'; then
+                if [ -n "$LOCK" ]; then yarn install --frozen-lockfile; else yarn install; fi
+              else
+                if [ -n "$LOCK" ]; then yarn install --immutable; else YARN_ENABLE_IMMUTABLE_INSTALLS=false yarn install; fi
+              fi ;;
+            *)
+              if [ -n "$LOCK" ]; then npm ci; else npm install --no-audit --no-fund; fi ;;
+          esac
+
+      # Each check is its own step and runs even if an earlier one failed,
+      # so one run reports every problem.
+      - name: Type check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.detect.outputs.typecheck != '' }}
+        env:
+          PM: ${{ steps.detect.outputs.pm }}
+          SCRIPT: ${{ steps.detect.outputs.typecheck }}
+        run: $PM run "$SCRIPT"
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.detect.outputs.lint == 'true' }}
+        env:
+          PM: ${{ steps.detect.outputs.pm }}
+        run: $PM run lint
+
+      - name: Test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.detect.outputs.test == 'true' }}
+        env:
+          PM: ${{ steps.detect.outputs.pm }}
+        run: $PM run test
+
+      - name: Build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.detect.outputs.build == 'true' }}
+        env:
+          PM: ${{ steps.detect.outputs.pm }}
+        run: $PM run build
+
+  python:
+    name: Python (install, syntax, lint, test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.python-dir }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Detect Python project
+        id: detect
+        run: |
+          if [ -f requirements.txt ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "deps=requirements.txt" >> "$GITHUB_OUTPUT"
+          elif [ -f pyproject.toml ] && grep -qE '^\[(project|build-system|tool\.poetry)\]' pyproject.toml; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "deps=pyproject.toml" >> "$GITHUB_OUTPUT"
+            if grep -q '^\[build-system\]' pyproject.toml; then echo "buildable=true" >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Python skipped::No requirements.txt or pyproject.toml in '${{ inputs.python-dir }}'."
+            exit 0
+          fi
+          if [ -f ruff.toml ] || [ -f .ruff.toml ] || { [ -f pyproject.toml ] && grep -q '^\[tool\.ruff' pyproject.toml; }; then
+            echo "ruff=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -d tests ] || [ -n "$(find . -path ./node_modules -prune -o -path ./.venv -prune -o -name 'test_*.py' -print -quit)" ]; then
+            echo "tests=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install system packages
+        if: steps.detect.outputs.present == 'true' && inputs.apt-packages != ''
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ${{ inputs.apt-packages }}
+
+      - name: Set up Python
+        if: steps.detect.outputs.present == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+          cache-dependency-path: ${{ inputs.python-dir }}/${{ steps.detect.outputs.deps }}
+
+      - name: Install dependencies
+        id: install
+        if: steps.detect.outputs.present == 'true'
+        env:
+          DEPS: ${{ steps.detect.outputs.deps }}
+          BUILDABLE: ${{ steps.detect.outputs.buildable }}
+          PIP_EXTRA: ${{ inputs.pip-extra }}
+        run: |
+          python -m pip install --upgrade pip
+          if [ "$DEPS" = "requirements.txt" ]; then
+            pip install -r requirements.txt
+          elif [ "$BUILDABLE" = "true" ]; then
+            # Installs the project plus its dev/test extras, if it has them.
+            pip install ".[dev,test]"
+          else
+            # Not a buildable package: install the listed dependencies only.
+            python - > "$RUNNER_TEMP/pyproject-deps.txt" <<'EOF'
+          import tomllib
+          d = tomllib.load(open("pyproject.toml", "rb"))
+          p = d.get("project", {})
+          deps = list(p.get("dependencies", []))
+          for k in ("dev", "test", "tests"):
+              deps += p.get("optional-dependencies", {}).get(k, [])
+              deps += [x for x in d.get("dependency-groups", {}).get(k, []) if isinstance(x, str)]
+          print("\n".join(deps))
+          EOF
+            if [ -s "$RUNNER_TEMP/pyproject-deps.txt" ]; then pip install -r "$RUNNER_TEMP/pyproject-deps.txt"; fi
+          fi
+          pip install pytest $PIP_EXTRA
+
+      - name: Syntax check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python -m compileall -q -x '(^|/)(\.venv|venv|node_modules|\.git)/' .
+
+      - name: Lint (ruff)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.detect.outputs.ruff == 'true' }}
+        run: pipx run ruff check .
+
+      - name: Test (pytest)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.detect.outputs.tests == 'true' }}
+        env:
+          PYTEST_ARGS: ${{ inputs.pytest-args }}
+        run: |
+          set +e
+          python -m pytest -q -p no:cacheprovider $PYTEST_ARGS
+          rc=$?
+          # 5 means pytest found no tests to run: nothing failed.
+          if [ "$rc" -eq 5 ]; then echo "::notice title=No pytest tests::pytest found no tests to run."; exit 0; fi
+          exit $rc
+
+  secrets:
+    name: Secrets scan (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install gitleaks
+        run: |
+          cd "$RUNNER_TEMP"
+          file="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$file" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$file"
+          echo "${GITLEAKS_SHA256}  $file" | sha256sum -c -
+          tar -xzf "$file" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # Only the file, line and rule are printed, never the matched text
+      # (logs are public on public repos).
+      - name: Scan files for committed secrets
+        run: |
+          set +e
+          gitleaks dir . --redact --no-banner --exit-code 1 --report-format json --report-path "$RUNNER_TEMP/gitleaks.json"
+          rc=$?
+          set -e
+          if [ -s "$RUNNER_TEMP/gitleaks.json" ]; then
+            jq -r '.[] | "::error file=\(.File),line=\(.StartLine),title=Possible secret (\(.RuleID))::\(.File) line \(.StartLine) looks like a \(.RuleID). The value is hidden. If it is fake, add a gitleaks:allow comment to that line."' "$RUNNER_TEMP/gitleaks.json"
+          fi
+          exit $rc
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Detect what to audit
+        id: detect
+        run: |
+          n="${{ inputs.node-dir }}"; p="${{ inputs.python-dir }}"
+          if   [ -f "$n/pnpm-lock.yaml" ];    then echo "node=pnpm" >> "$GITHUB_OUTPUT"
+          elif [ -f "$n/yarn.lock" ];         then echo "::notice title=Audit skipped::yarn projects are not audited."
+          elif [ -f "$n/package-lock.json" ]; then echo "node=npm" >> "$GITHUB_OUTPUT"
+          elif [ -f "$n/package.json" ];      then echo "::notice title=Audit skipped::No lockfile in '$n', so npm cannot audit it."
+          fi
+          if [ -f "$p/requirements.txt" ]; then echo "python=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Set up Node
+        if: steps.detect.outputs.node != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Audit Node dependencies (high and critical)
+        if: steps.detect.outputs.node != ''
+        working-directory: ${{ inputs.node-dir }}
+        run: |
+          if [ "${{ steps.detect.outputs.node }}" = "pnpm" ]; then
+            npx --yes pnpm@10 audit --audit-level high
+          else
+            npm audit --audit-level=high
+          fi
+
+      - name: Set up Python
+        if: ${{ !cancelled() && steps.detect.outputs.python == 'true' }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Audit Python dependencies
+        if: ${{ !cancelled() && steps.detect.outputs.python == 'true' }}
+        working-directory: ${{ inputs.python-dir }}
+        run: pipx run pip-audit -r requirements.txt --progress-spinner off
