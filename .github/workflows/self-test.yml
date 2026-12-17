@@ -68,10 +68,11 @@ jobs:
           key="AKIA$(LC_ALL=C tr -dc 'A-Z2-7' < /dev/urandom | head -c 16 || true)"
           printf 'aws_access_key_id = %s\n' "$key" > config.ini
           set +e
-          gitleaks dir . --redact --no-banner --exit-code 1 > "$RUNNER_TEMP/scan.log" 2>&1
+          gitleaks dir . --redact --verbose --no-banner --exit-code 1 > "$RUNNER_TEMP/scan.log" 2>&1
           rc=$?
           set -e
           cat "$RUNNER_TEMP/scan.log"
           if [ "$rc" -ne 1 ]; then echo "::error::expected gitleaks to exit 1, got $rc"; exit 1; fi
           if grep -q "$key" "$RUNNER_TEMP/scan.log"; then echo "::error::the key was printed in the log"; exit 1; fi
+          if ! grep -q "config.ini" "$RUNNER_TEMP/scan.log"; then echo "::error::the log does not say which file holds the key"; exit 1; fi
           echo "Key detected and redacted."

@@ -234,7 +234,7 @@ jobs:
       # --redact keeps the secret itself out of the log (logs are public on
       # public repos). The log shows the file and line to fix.
       - name: Scan files for committed secrets
-        run: gitleaks dir . --redact --no-banner --exit-code 1
+        run: gitleaks dir . --redact --verbose --no-banner --exit-code 1
 
   audit:
     name: Dependency audit
