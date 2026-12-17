@@ -1,0 +1,76 @@
+# Runs the shared check against the small projects in tests/fixtures,
+# so a change to check.yml is proven before any other repo picks it up.
+name: Self-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  node-npm:
+    uses: ./.github/workflows/check.yml
+    with:
+      node-dir: tests/fixtures/node-npm
+      python-dir: tests/fixtures/node-npm
+
+  node-nolock:
+    uses: ./.github/workflows/check.yml
+    with:
+      node-dir: tests/fixtures/node-nolock
+      python-dir: tests/fixtures/node-nolock
+
+  node-pnpm:
+    uses: ./.github/workflows/check.yml
+    with:
+      node-dir: tests/fixtures/node-pnpm
+      python-dir: tests/fixtures/node-pnpm
+
+  python:
+    uses: ./.github/workflows/check.yml
+    with:
+      node-dir: tests/fixtures/python
+      python-dir: tests/fixtures/python
+      pip-extra: httpx
+
+  empty:
+    uses: ./.github/workflows/check.yml
+    with:
+      node-dir: tests/fixtures/empty
+      python-dir: tests/fixtures/empty
+
+  # The secrets scan must catch a key and must not print it.
+  secrets-detects:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+    steps:
+      - name: Install gitleaks
+        run: |
+          cd "$RUNNER_TEMP"
+          file="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$file" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$file"
+          echo "${GITLEAKS_SHA256}  $file" | sha256sum -c -
+          tar -xzf "$file" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Plant a fake key and scan
+        run: |
+          mkdir -p "$RUNNER_TEMP/leak" && cd "$RUNNER_TEMP/leak"
+          # Built at runtime so this repo's own scan never sees a key.
+          key="AKIA$(LC_ALL=C tr -dc 'A-Z2-7' < /dev/urandom | head -c 16 || true)"
+          printf 'aws_access_key_id = %s\n' "$key" > config.ini
+          set +e
+          gitleaks dir . --redact --no-banner --exit-code 1 > "$RUNNER_TEMP/scan.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/scan.log"
+          if [ "$rc" -ne 1 ]; then echo "::error::expected gitleaks to exit 1, got $rc"; exit 1; fi
+          if grep -q "$key" "$RUNNER_TEMP/scan.log"; then echo "::error::the key was printed in the log"; exit 1; fi
+          echo "Key detected and redacted."
