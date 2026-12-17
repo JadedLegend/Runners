@@ -31,6 +31,10 @@ Each item is a separate check, so you can see at a glance which one failed. It o
 | `pip-extra` | none | tests need a pip package that isn't in requirements (e.g. `httpx`) |
 | `pytest-args` | none | pytest should only run some tests (e.g. `tests` to skip an `archive/` folder) |
 
+## When the secrets scan flags something that isn't a secret
+
+Tests sometimes contain fake keys on purpose. The log shows the file and line, with the value hidden. If the value is fake, add a `gitleaks:allow` comment at the end of that line (`# gitleaks:allow` in Python, `// gitleaks:allow` in JS/TS). The scan then skips that line. If it is a real key, rotate it with the provider first, because it's already in the repo's history.
+
 ## Get failures in Slack
 
 This uses GitHub's own Slack app, so there are no tokens to set up.
