@@ -27,3 +27,4 @@ jobs:
     #   python-version: "3.12"
     #   apt-packages: poppler-utils # Ubuntu packages the tests need
     #   pip-extra: httpx            # extra pip packages the tests need
+    #   pytest-args: tests          # only run the tests in this folder

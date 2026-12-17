@@ -36,6 +36,7 @@ jobs:
       node-dir: tests/fixtures/python
       python-dir: tests/fixtures/python
       pip-extra: httpx
+      pytest-args: tests
 
   empty:
     uses: ./.github/workflows/check.yml

@@ -29,6 +29,7 @@ Each item is a separate check, so you can see at a glance which one failed. It o
 | `python-version` | `3.12` | the project needs another Python version |
 | `apt-packages` | none | tests need an Ubuntu package (e.g. `poppler-utils`) |
 | `pip-extra` | none | tests need a pip package that isn't in requirements (e.g. `httpx`) |
+| `pytest-args` | none | pytest should only run some tests (e.g. `tests` to skip an `archive/` folder) |
 
 ## Get failures in Slack
 

@@ -28,6 +28,10 @@ on:
         description: Extra pip packages the Python tests need, space separated.
         type: string
         default: ""
+      pytest-args:
+        description: Arguments for pytest, e.g. a folder to limit which tests run.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -207,7 +211,7 @@ jobs:
 
       - name: Test (pytest)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.detect.outputs.tests == 'true' }}
-        run: python -m pytest -q -p no:cacheprovider
+        run: python -m pytest -q -p no:cacheprovider ${{ inputs.pytest-args }}
 
   secrets:
     name: Secrets scan (gitleaks)
