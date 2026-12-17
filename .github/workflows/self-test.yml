@@ -44,6 +44,25 @@ jobs:
       node-dir: tests/fixtures/empty
       python-dir: tests/fixtures/empty
 
+  node-yarn-berry:
+    uses: ./.github/workflows/check.yml
+    with:
+      node-dir: tests/fixtures/node-yarn-berry
+      python-dir: tests/fixtures/node-yarn-berry
+
+  pyproject:
+    uses: ./.github/workflows/check.yml
+    with:
+      node-dir: tests/fixtures/pyproject
+      python-dir: tests/fixtures/pyproject
+
+  # tests/ exists but holds no pytest tests: must not fail.
+  python-notests:
+    uses: ./.github/workflows/check.yml
+    with:
+      node-dir: tests/fixtures/python-notests
+      python-dir: tests/fixtures/python-notests
+
   # The secrets scan must catch a key and must not print it.
   secrets-detects:
     runs-on: ubuntu-24.04

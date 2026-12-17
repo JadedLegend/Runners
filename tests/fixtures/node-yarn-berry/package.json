@@ -1,0 +1,9 @@
+{
+  "name": "fixture-node-yarn-berry",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "yarn@4.19.0",
+  "scripts": {
+    "test": "node -e \"process.exit(0)\""
+  }
+}
